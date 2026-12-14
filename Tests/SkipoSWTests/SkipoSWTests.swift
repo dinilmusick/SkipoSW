@@ -51,7 +51,7 @@ final class SkipoSWTests: XCTestCase {
     }
 
     func testSkipoRuntimeBootstrapsFullStack() {
-        let telemetry = TelemetryController(level: .standard)
+        let telemetry = TelemetryController(initialLevel: .standard)
         let store = InMemoryKeyValueStore()
         let authManager = AuthSessionManager(store: store, telemetry: telemetry)
         let runtime = SkipoRuntime(authManager: authManager, telemetry: telemetry)
