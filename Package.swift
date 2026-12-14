@@ -13,13 +13,21 @@ let package = Package(
             targets: ["SkipoSW"]
         )
     ],
+    dependencies: [
+        .package(url: "https://github.com/dinilmusick/GutSW.git", branch: "main"),
+        .package(url: "https://github.com/dinilmusick/KrnlSW.git", branch: "main"),
+        .package(url: "https://github.com/dinilmusick/FrnlSW.git", branch: "main"),
+        .package(url: "https://github.com/dinilmusick/KloksSW.git", branch: "main"),
+        .package(url: "https://github.com/dinilmusick/FloksSW.git", branch: "main")
+    ],
     targets: [
         .target(
-            name: "SkipoSW"
+            name: "SkipoSW",
+            dependencies: ["GutSW", "KrnlSW", "FrnlSW", "KloksSW", "FloksSW"]
         ),
         .testTarget(
             name: "SkipoSWTests",
-            dependencies: ["SkipoSW"]
+            dependencies: ["SkipoSW", "GutSW", "KrnlSW", "FrnlSW", "KloksSW", "FloksSW"]
         )
     ]
 )
