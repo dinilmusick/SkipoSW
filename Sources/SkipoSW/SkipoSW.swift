@@ -1,19 +1,12 @@
 import Foundation
+import GutSW
+import KrnlSW
+import FrnlSW
+import KloksSW
+import FloksSW
 
-public struct SkipoError: Error, Equatable, Sendable {
-    public let code: String
-    public let message: String
-
-    public init(code: String, message: String) {
-        self.code = code
-        self.message = message
-    }
-}
-
-public enum SkipoResult<T: Sendable>: Sendable {
-    case ok(T)
-    case err(SkipoError)
-}
+public typealias SkipoError = GutError
+public typealias SkipoResult<T: Sendable> = GutResult<T>
 
 public enum SkipoPlane: String, Equatable, Hashable, Sendable, CaseIterable {
     case auth
@@ -76,6 +69,7 @@ public struct DriftReport: Equatable, Sendable {
     public let missingPlanes: Set<SkipoPlane>
     public let duplicateRouteIds: Set<String>
     public let unmountedRoutePlanes: Set<SkipoPlane>
+    public let duplicateCapabilityKeys: Set<String>
     public let errors: [String]
 }
 
@@ -90,14 +84,16 @@ public enum SkipoComposer {
 
     public static func verifyDrift(_ manifest: SkipoManifest) -> DriftReport {
         var errors: [String] = []
-        if manifest.appId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if GutStrings.isBlankOrEmpty(manifest.appId) {
             errors.append("appId must not be blank")
         }
-        if manifest.appName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if GutStrings.isBlankOrEmpty(manifest.appName) {
             errors.append("appName must not be blank")
         }
-        if manifest.version.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if GutStrings.isBlankOrEmpty(manifest.version) {
             errors.append("version must not be blank")
+        } else if case .err(let err) = Semver.parse(manifest.version) {
+            errors.append("version is invalid semver: \(err.message)")
         }
 
         let requiredPlanes = Set(SkipoPlane.allCases)
@@ -106,12 +102,30 @@ public enum SkipoComposer {
             errors.append("Missing required planes: \(missingPlanes.map(\.rawValue).sorted().joined(separator: ","))")
         }
 
+        var seenCapabilityKeys = Set<String>()
+        var duplicateCapabilityKeys = Set<String>()
+        for cap in manifest.capabilities {
+            if GutStrings.isBlankOrEmpty(cap.key) {
+                errors.append("Capability key must not be blank")
+            } else if !seenCapabilityKeys.insert(cap.key).inserted {
+                duplicateCapabilityKeys.insert(cap.key)
+            }
+        }
+        if !duplicateCapabilityKeys.isEmpty {
+            errors.append("Duplicate capability keys: \(duplicateCapabilityKeys.sorted().joined(separator: ","))")
+        }
+
         var seenRouteIds = Set<String>()
         var duplicateRouteIds = Set<String>()
         var unmountedRoutePlanes = Set<SkipoPlane>()
         for route in manifest.routes {
-            if !seenRouteIds.insert(route.id).inserted {
+            if GutStrings.isBlankOrEmpty(route.id) {
+                errors.append("Route id must not be blank")
+            } else if !seenRouteIds.insert(route.id).inserted {
                 duplicateRouteIds.insert(route.id)
+            }
+            if GutStrings.isBlankOrEmpty(route.title) {
+                errors.append("Route title must not be blank for id '\(route.id)'")
             }
             if !manifest.planes.contains(route.plane) {
                 unmountedRoutePlanes.insert(route.plane)
@@ -129,7 +143,134 @@ public enum SkipoComposer {
             missingPlanes: missingPlanes,
             duplicateRouteIds: duplicateRouteIds,
             unmountedRoutePlanes: unmountedRoutePlanes,
+            duplicateCapabilityKeys: duplicateCapabilityKeys,
             errors: errors
         )
+    }
+}
+
+public struct SkipoShellContext: Equatable, Sendable {
+    public let manifest: SkipoManifest
+    public let activePlane: SkipoPlane
+    public let surface: FloksSurfaceModel
+    public let updateResult: UpdateCheckResult
+
+    public init(
+        manifest: SkipoManifest,
+        activePlane: SkipoPlane,
+        surface: FloksSurfaceModel,
+        updateResult: UpdateCheckResult
+    ) {
+        self.manifest = manifest
+        self.activePlane = activePlane
+        self.surface = surface
+        self.updateResult = updateResult
+    }
+}
+
+public final class SkipoRuntime {
+    private let telemetry: TelemetryController?
+    private let authManager: AuthSessionManager
+    private let uiCoordinator: FloksUiCoordinator
+
+    public init(
+        authManager: AuthSessionManager,
+        telemetry: TelemetryController? = nil
+    ) {
+        self.authManager = authManager
+        self.telemetry = telemetry
+        self.uiCoordinator = FloksUiCoordinator(telemetry: telemetry)
+    }
+
+    public func bootstrap(
+        manifest: SkipoManifest,
+        nowEpochMs: Int64,
+        updateManifest: AppUpdateManifest? = nil,
+        tokens: FrnlThemeTokens = .defaultDark
+    ) -> SkipoResult<SkipoShellContext> {
+        switch SkipoComposer.compose(manifest) {
+        case .err(let err):
+            return .err(err)
+        case .ok(let validManifest):
+            let session = authManager.currentSession(nowEpochMs: nowEpochMs)
+            let isAuthenticated = session != nil
+            let activePlane: SkipoPlane = isAuthenticated ? .main : .auth
+
+            let updateResult: UpdateCheckResult
+            let bannerState: ComponentState<AppUpdateBannerModel>
+            if let updateManifest {
+                updateResult = UpdateChecker.check(
+                    currentVersion: validManifest.version,
+                    manifest: updateManifest,
+                    telemetry: telemetry
+                )
+                switch updateResult {
+                case .optionalUpdate(let m):
+                    switch AppUpdateBannerModel.fromRelease(
+                        currentVersion: validManifest.version,
+                        latestVersion: m.latestVersion,
+                        downloadUrl: m.downloadUrl,
+                        mandatory: false
+                    ) {
+                    case .ok(let banner): bannerState = .ready(banner)
+                    case .err(let err): bannerState = .failed(err)
+                    }
+                case .mandatoryUpdate(let m):
+                    switch AppUpdateBannerModel.fromRelease(
+                        currentVersion: validManifest.version,
+                        latestVersion: m.latestVersion,
+                        downloadUrl: m.downloadUrl,
+                        mandatory: true
+                    ) {
+                    case .ok(let banner): bannerState = .ready(banner)
+                    case .err(let err): bannerState = .failed(err)
+                    }
+                case .upToDate:
+                    bannerState = .idle
+                case .invalidManifest(let reason):
+                    bannerState = .failed(GutError(code: "INVALID_UPDATE_MANIFEST", message: reason))
+                }
+            } else {
+                updateResult = .upToDate
+                bannerState = .idle
+            }
+
+            let badge = FloksStatusBadgeModel(
+                label: isAuthenticated ? "Connected" : "Sign In Required",
+                tone: isAuthenticated ? .success : .warning
+            )
+            let gate = LuthAuthGateModel(
+                title: validManifest.appName,
+                subtitle: isAuthenticated ? "Workspace Ready" : "Authenticate to continue",
+                isAuthenticated: isAuthenticated,
+                accountLabel: session?.accountId
+            )
+
+            switch uiCoordinator.buildSurface(
+                scopeId: validManifest.appId,
+                tokens: tokens,
+                statusBadge: badge,
+                authGate: gate,
+                updateBannerState: bannerState
+            ) {
+            case .err(let err):
+                return .err(err)
+            case .ok(let surface):
+                telemetry?.record(
+                    event: "skipo.runtime.bootstrapped",
+                    requiredLevel: .standard,
+                    attributes: [
+                        "appId": validManifest.appId,
+                        "activePlane": activePlane.rawValue
+                    ]
+                )
+                return .ok(SkipoShellContext(
+                    manifest: validManifest,
+                    activePlane: activePlane,
+                    surface: surface,
+                    updateResult: updateResult
+                ))
+            }
+        }
     }
 }
