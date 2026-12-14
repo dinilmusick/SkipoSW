@@ -149,7 +149,7 @@ public enum SkipoComposer {
     }
 }
 
-public struct SkipoShellContext: Equatable, Sendable {
+public struct SkipoShellContext: Sendable {
     public let manifest: SkipoManifest
     public let activePlane: SkipoPlane
     public let surface: FloksSurfaceModel
@@ -213,7 +213,7 @@ public final class SkipoRuntime {
                         mandatory: false
                     ) {
                     case .ok(let banner): bannerState = .ready(banner)
-                    case .err(let err): bannerState = .failed(err)
+                    case .err(let err): bannerState = .failed(code: err.code, message: err.message)
                     }
                 case .mandatoryUpdate(let m):
                     switch AppUpdateBannerModel.fromRelease(
@@ -223,12 +223,12 @@ public final class SkipoRuntime {
                         mandatory: true
                     ) {
                     case .ok(let banner): bannerState = .ready(banner)
-                    case .err(let err): bannerState = .failed(err)
+                    case .err(let err): bannerState = .failed(code: err.code, message: err.message)
                     }
                 case .upToDate:
                     bannerState = .idle
                 case .invalidManifest(let reason):
-                    bannerState = .failed(GutError(code: "INVALID_UPDATE_MANIFEST", message: reason))
+                    bannerState = .failed(code: "INVALID_UPDATE_MANIFEST", message: reason)
                 }
             } else {
                 updateResult = .upToDate
